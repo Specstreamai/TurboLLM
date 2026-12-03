@@ -78,7 +78,7 @@ export function CustomizeScreen() {
       ) : activeTab === 'mcp' ? (
         <McpSection
           servers={settings?.mcp?.servers ?? []}
-          search={settings?.search ?? { provider: 'tavily', tavilyKeySet: false, kagiKeySet: false, keenableKeySet: false, searxngUrl: '' }}
+          search={settings?.search ?? { provider: 'tavily', tavilyKeySet: false, kagiKeySet: false, keenableKeySet: false, specstreamKeySet: false, searxngUrl: '' }}
         />
       ) : (
         <div className="flex flex-col gap-6">
@@ -372,6 +372,7 @@ function McpSection({ servers, search }: { servers: McpServer[]; search: DaemonS
   const searchConfigured = search.provider === 'tavily' ? search.tavilyKeySet
     : search.provider === 'kagi' ? search.kagiKeySet
     : search.provider === 'keenable' ? true
+    : search.provider === 'specstream' ? search.specstreamKeySet
     : !!search.searxngUrl?.trim()
   const activeBuiltin = searchConfigured ? BUILTIN_SEARCH.find((b) => b.id === search.provider) : undefined
 
@@ -432,10 +433,12 @@ function McpSection({ servers, search }: { servers: McpServer[]; search: DaemonS
     const patch: DaemonSettingsPatch['search'] = { provider }
     if (provider === 'searxng') patch.searxngUrl = secret
     else if (provider === 'keenable') { if (secret.trim()) patch.keenableApiKey = secret }
+    else if (provider === 'specstream') { if (secret.trim()) patch.specstreamApiKey = secret }
     else if (secret.trim()) patch[provider === 'tavily' ? 'tavilyApiKey' : 'kagiApiKey'] = secret
     save.mutate({ search: patch }, {
       onSuccess: () => {
-        const displayName = provider === 'tavily' ? 'Tavily' : provider === 'kagi' ? 'Kagi' : provider === 'keenable' ? 'Keenable' : 'SearXNG'
+        const displayName = provider === 'tavily' ? 'Tavily' : provider === 'kagi' ? 'Kagi' : provider === 'keenable' ? 'Keenable'
+          : provider === 'specstream' ? 'SpecStream' : 'SearXNG'
         toast.success(`Search set to ${displayName}`)
         selectBuiltin(null)
       },
@@ -673,7 +676,7 @@ function McpSection({ servers, search }: { servers: McpServer[]; search: DaemonS
                     <div className="flex flex-col gap-1">
                       <label className="text-[12px] text-muted">{entry.name} API Key</label>
                       <input type="password" value={searchSecret} onChange={(e) => setSearchSecret(e.target.value)}
-                        placeholder={entry.id === 'tavily' ? 'tvly-…' : 'kg-…'} autoComplete="off"
+                        placeholder={entry.id === 'tavily' ? 'tvly-…' : entry.id === 'kagi' ? 'kg-…' : ''} autoComplete="off"
                         className="rounded-md border border-border bg-bg px-2 py-1.5 font-mono text-[12px] text-ink outline-none" />
                     </div>
                   )}

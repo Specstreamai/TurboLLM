@@ -1,7 +1,7 @@
 // F-020: pluggable web-search backends. The web_search tool calls a SearchClient
 // produced by searchProviderClient(); only this module knows provider specifics.
 // Supported providers: Tavily (default, BYO key), Kagi (BYO key), SearXNG (self-hosted URL),
-// Keenable (optional key; keyless works).
+// Keenable (optional key; keyless works), SpecStream (BYO key).
 import type { SearchConfig, SearchProvider } from '../config/config'
 
 export type { SearchConfig, SearchProvider }
@@ -65,6 +65,8 @@ export function searchConfigured(cfg?: SearchConfig): boolean {
       return !!cfg.searxngUrl
     case 'keenable':
       return true
+    case 'specstream':
+      return !!cfg.specstreamApiKey
     default:
       return false
   }
@@ -85,6 +87,8 @@ export function searchProviderClient(
       return new SearxngClient(cfg.searxngUrl!, fetchImpl)
     case 'keenable':
       return new KeenableClient(cfg.keenableApiKey, fetchImpl)
+    case 'specstream':
+      return new SpecStreamClient(cfg.specstreamApiKey!, fetchImpl)
     default:
       return null
   }
@@ -218,6 +222,52 @@ class KeenableClient implements SearchClient {
       return { title: r.title ?? '', url: r.url ?? '', content, ...(publishedDate ? { publishedDate } : {}) }
     })
   }
+}
+
+class SpecStreamClient implements SearchClient {
+  readonly provider = 'specstream' as const
+  constructor(private key: string, private fetchImpl: FetchImpl) {}
+
+  // No `opts` arg: GET /v1/web-search takes `q`, `num` and `speed` only, so `recent` cannot be honoured here.
+  // `speed=fast` is the cheaper tier ($1 per 1,000 searches against $5 for the default tier).
+  async search(query: string, maxResults: number): Promise<SearchResult[]> {
+    const num = Math.min(20, Math.max(1, Math.trunc(maxResults) || 10))
+    const url = `https://api.specstream.ai/v1/web-search?q=${encodeURIComponent(query)}&num=${num}&speed=fast`
+    const resp = await this.fetchImpl(url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${this.key}`, Accept: 'application/json' },
+      signal: AbortSignal.timeout(SEARCH_TIMEOUT_MS),
+      // Do not let fetch follow a redirect with the Authorization header still attached.
+      redirect: 'error',
+    })
+    if (!resp.ok) throw new Error(await specStreamError(resp))
+    // Results sit under `data`, not at the top level.
+    const body = (await resp.json()) as {
+      data?: { sources?: Array<{ url?: string; title?: string; snippet?: string; published?: string | null; highlights?: unknown }> }
+    }
+    return (body.data?.sources ?? [])
+      .filter((r) => typeof r.url === 'string' && r.url)
+      .map((r) => {
+        const highlights = Array.isArray(r.highlights) ? r.highlights.filter((h): h is string => typeof h === 'string') : []
+        const content = (typeof r.snippet === 'string' && r.snippet) || highlights.join(' ')
+        const publishedDate = normalizePublishedDate(r.published)
+        return { title: r.title ?? '', url: r.url ?? '', content, ...(publishedDate ? { publishedDate } : {}) }
+      })
+  }
+}
+
+/** SpecStream errors are `{ error: { code, message } }` (401 bad key, 402 out of credit, 429 busy); show the message. */
+async function specStreamError(resp: Response): Promise<string> {
+  const text = await resp.text().catch(() => '')
+  let message = ''
+  try {
+    const parsed = JSON.parse(text) as { error?: { message?: unknown } }
+    if (typeof parsed.error?.message === 'string') message = parsed.error.message
+  } catch {
+    // Not JSON: fall back to the raw body below.
+  }
+  const detail = (message || text).slice(0, 200)
+  return `SpecStream returned ${resp.status}${detail ? ` — ${detail}` : ''}`
 }
 
 async function httpError(name: string, resp: Response): Promise<string> {

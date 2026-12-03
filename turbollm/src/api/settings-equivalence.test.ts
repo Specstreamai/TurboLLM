@@ -29,7 +29,7 @@ const NEW_CONFIG_KEYS = ['speechToText', 'defaultSkillIds']
 const NEW_EXPERIMENTAL = ['sandbox']
 /** `search` payload keys added after the recording. Keenable's own rules are its own tests' (search-providers.test.ts,
  *  server.settings-gate.test.ts). */
-const NEW_SEARCH_KEYS = ['keenableKeySet']
+const NEW_SEARCH_KEYS = ['keenableKeySet', 'specstreamKeySet']
 
 type Remote = 'none' | 'off' | 'on'
 

@@ -1,4 +1,4 @@
-// F-020: pluggable search-provider abstraction (Tavily / Kagi / SearXNG / Keenable).
+// F-020: pluggable search-provider abstraction (Tavily / Kagi / SearXNG / Keenable / SpecStream).
 // The web_search tool calls a SearchClient behind a factory; only this module
 // changes per provider. Tests use an injected fetch so no network is hit.
 import assert from 'node:assert/strict'
@@ -188,4 +188,75 @@ test('keenable adapter leaves the body unchanged when recent is false', async ()
   const client = searchProviderClient({ provider: 'keenable' }, fn)!
   await client.search('q', 5, { recent: false })
   assert.deepEqual(JSON.parse(String(calls[0].init?.body)), { query: 'q', max_results: 5 })
+})
+
+// ── SpecStream adapter ───────────────────────────────────────────────────
+
+test('searchConfigured: specstream needs a key', () => {
+  assert.equal(searchConfigured({ provider: 'specstream' }), false)
+  assert.equal(searchConfigured({ provider: 'specstream', specstreamApiKey: 'k' }), true)
+  assert.equal(searchProviderClient({ provider: 'specstream' }), null)
+})
+
+test('specstream adapter sends GET /v1/web-search with a Bearer key, num and speed=fast', async () => {
+  const { calls, fn } = stubFetch({ data: { sources: [] } })
+  const client = searchProviderClient({ provider: 'specstream', specstreamApiKey: 'secret' }, fn)!
+  assert.equal(client.provider, 'specstream')
+  await client.search('rust async & tokio', 5)
+  assert.equal(calls[0].url, 'https://api.specstream.ai/v1/web-search?q=rust%20async%20%26%20tokio&num=5&speed=fast')
+  assert.equal(calls[0].init?.method, 'GET')
+  const headers = calls[0].init?.headers as Record<string, string>
+  assert.equal(headers.Authorization, 'Bearer secret')
+  assert.equal(calls[0].init?.redirect, 'error')
+})
+
+test('specstream adapter keeps num within 1..20', async () => {
+  const { calls, fn } = stubFetch({ data: { sources: [] } })
+  const client = searchProviderClient({ provider: 'specstream', specstreamApiKey: 'k' }, fn)!
+  await client.search('q', 50)
+  await client.search('q', 0)
+  assert.match(calls[0].url, /&num=20&/)
+  assert.match(calls[1].url, /&num=10&/)
+})
+
+test('specstream adapter reads data.sources: snippet, highlights fallback, publish date, entries without a url dropped', async () => {
+  const { fn } = stubFetch({
+    data: {
+      sources: [
+        { url: 'https://a.com', title: 'A', snippet: 'alpha', published: '2026-11-18T09:30:00Z', highlights: ['x'] },
+        { url: 'https://b.com', title: 'B', snippet: '', published: null, highlights: ['beta one', 'beta two'] },
+        { title: 'no url', snippet: 'dropped' },
+        { url: 'https://c.com', title: 'C' },
+      ],
+    },
+  })
+  const client = searchProviderClient({ provider: 'specstream', specstreamApiKey: 'k' }, fn)!
+  const out = await client.search('q', 10)
+  assert.deepEqual(out, [
+    { title: 'A', url: 'https://a.com', content: 'alpha', publishedDate: '2026-11-18' },
+    { title: 'B', url: 'https://b.com', content: 'beta one beta two' },
+    { title: 'C', url: 'https://c.com', content: '' },
+  ])
+})
+
+test('specstream adapter does not read top-level sources', async () => {
+  const { fn } = stubFetch({ sources: [{ url: 'https://a.com', title: 'A', snippet: 'alpha' }] })
+  const client = searchProviderClient({ provider: 'specstream', specstreamApiKey: 'k' }, fn)!
+  assert.deepEqual(await client.search('q', 5), [])
+})
+
+test('specstream adapter leaves the request unchanged when recent is set', async () => {
+  const { calls, fn } = stubFetch({ data: { sources: [] } })
+  const client = searchProviderClient({ provider: 'specstream', specstreamApiKey: 'k' }, fn)!
+  await client.search('q', 5, { recent: true })
+  await client.search('q', 5)
+  assert.equal(calls[0].url, calls[1].url)
+})
+
+test('specstream adapter surfaces error.message for 401, 402 and 429', async () => {
+  for (const [status, message] of [[401, 'Invalid API key'], [402, 'Out of credit'], [429, 'Too many requests']] as const) {
+    const { fn } = stubFetch({ error: { code: 'x', message, details: {} } }, { ok: false, status })
+    const client = searchProviderClient({ provider: 'specstream', specstreamApiKey: 'k' }, fn)!
+    await assert.rejects(() => client.search('q', 5), new RegExp(`SpecStream returned ${status} — ${message}$`))
+  }
 })
